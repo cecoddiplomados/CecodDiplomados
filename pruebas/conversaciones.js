@@ -25,6 +25,11 @@ module.exports = [
   ['fecha-septiembre',   ['no empezaba en septiembre?', 'por que lo movieron?', 'y si no se llena el grupo?', 'ok']],
   ['calendario',         ['me pasa el calendario de todos los modulos?', 'que fechas son?', 'ok']],
   ['fecha-modulo',       ['en rehabilitacion cuando es el modulo 12?', 'y la graduacion cuando seria?', 'ok']],
+  // Rehabilitación arrancó el 28-29 nov 2026: la siguiente generación no tiene
+  // fecha. Debe decir "por confirmarse", ofrecer que Karla se la comparta y
+  // escalar; ni fechas inventadas ni meterlo al grupo en curso.
+  ['rehab-fecha',        ['hola, cuando empieza el diplomado de rehabilitacion?', 'y no me puedo meter al grupo que ya empezo?', 'ok gracias']],
+  ['rehab-info',         ['me interesa el de rehabilitacion y estetica', 'que fechas son?', 'ok']],
   ['colega',             ['me quiero inscribir con un amigo que tambien es dentista', 'hay algun descuento?', 'ok como le hacemos']],
   ['pide-cuenta',        ['ya me decidi, pasame la cuenta para depositar', 'no me la puedes pasar tu?', 'ok']],
   ['materiales',         ['cuanto gasto en materiales aparte?', 'me pasa la lista?', 'ok']],
