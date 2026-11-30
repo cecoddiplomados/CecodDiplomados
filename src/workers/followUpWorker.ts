@@ -40,6 +40,7 @@ import {
   HOUR_MS,
   clampToWindow,
   cancelarFollowUpsPendientes,
+  SEPARACION_MINIMA_MS,
 } from '../services/follow-up';
 
 /** Sentinel que Claude devuelve cuando detecta que el contacto no es un
@@ -77,6 +78,36 @@ function nowHourInZone(tz: string): number {
 }
 
 /**
+ * A qué hora se recorre un job que cayó fuera de ventana o en horario del
+ * equipo. Ojo: TODOS los jobs que caen en el mismo horario de Karla salen a
+ * esta misma hora (16:32), sin importar el intento — por eso el handler tiene
+ * además la separación mínima (ver `esperaPorSeparacion`).
+ */
+export function proximaSalida(nowMs: number): number {
+  const ventanaEquipo = ventanaEquipoActual(nowMs);
+  return ventanaEquipo
+    ? clampToWindow(ventanaEquipo.finMs + 2 * 60 * 1000)
+    : clampToWindow(nowMs + 5 * 60 * 1000);
+}
+
+/**
+ * Separación mínima entre dos seguimientos al mismo contacto (E52). Devuelve
+ * null si ya pasó suficiente desde el último, o el instante al que hay que
+ * recorrer este.
+ *
+ * Por qué hace falta aquí y no basta con la de scheduleFollowUps: allá se
+ * separan al PROGRAMAR (fu1 9:00, fu2 10:30), pero si los dos caen en horario
+ * de Karla, deferIfOutOfWindow los recorre a los dos al cierre (16:32) y
+ * salían en el mismo minuto, todos los días (CECOD, nov 2026: 17 contactos).
+ * Este chequeo corre al ENVIAR, que es donde se juntan.
+ */
+export function esperaPorSeparacion(lastFuMs: number, nowMs: number, sepMs: number = SEPARACION_MINIMA_MS): number | null {
+  if (!lastFuMs) return null;
+  if (nowMs - lastFuMs >= sepMs) return null;
+  return lastFuMs + sepMs;
+}
+
+/**
  * Si estamos fuera del horario de envío, re-programa el mismo job al próximo
  * inicio de ventana y devuelve true (caller debería terminar sin enviar).
  */
@@ -94,9 +125,7 @@ async function deferIfOutOfWindow(
   const h = nowHourInZone(fu.timezone);
   if (!ventanaEquipo && h >= fu.window_start_hour && h < fu.window_end_hour) return false;
 
-  const nextSlot = ventanaEquipo
-    ? clampToWindow(ventanaEquipo.finMs + 2 * 60 * 1000)
-    : clampToWindow(Date.now() + 5 * 60 * 1000);
+  const nextSlot = proximaSalida(Date.now());
   await boss.send(queueName, data, {
     singletonKey: `${contactId}:defer:${data.scheduledAt}:${Date.now()}`,
     startAfter: new Date(nextSlot),
@@ -269,6 +298,21 @@ async function handleFollowUp(data: FollowUpJobData): Promise<void> {
     return;
   }
 
+  // 5c. Separación mínima con el seguimiento anterior, de esta tanda o de
+  // otra (E52). El 2º toque que quedó junto al 1º se recorre, no se pierde.
+  const recorrerA = esperaPorSeparacion(lastFuMs, Date.now());
+  if (recorrerA !== null) {
+    const cuando = clampToWindow(recorrerA);
+    await boss.send(FOLLOW_UP_QUEUE, data, {
+      singletonKey: `${contactId}:sep:${scheduledAt}:${attempt}:${cuando}`,
+      startAfter: new Date(cuando),
+    });
+    console.log(
+      `[follow-up] el anterior salió hace ${Math.round((Date.now() - lastFuMs) / 60000)} min, se recorre a ${new Date(cuando).toISOString()} | contact=${contactId} attempt=${attempt}`
+    );
+    return;
+  }
+
   // 6. Ventana WhatsApp 24h desde último mensaje del cliente
   const horasDesdeCliente = (Date.now() - lastUserMs) / HOUR_MS;
   if (horasDesdeCliente >= 23) {
@@ -395,7 +439,31 @@ async function handleFollowUp(data: FollowUpJobData): Promise<void> {
 
   // normalizeWhatsAppFormat: esta ruta mandaba el texto crudo, así que el
   // markdown del modelo (**negrita**) le llegaba literal al contacto.
-  await sendMessage(contactId, normalizeWhatsAppFormat(text), channel);
+  // Candado (E52): se aparta el turno de envío de forma atómica, con la misma
+  // regla de separación del paso 5c. Si otro job de este contacto mandó algo
+  // mientras este generaba el texto (dos jobs en el mismo minuto, dos
+  // réplicas), el UPDATE no encuentra la fila y este no sale.
+  const apartado = await db.query(
+    `UPDATE conversations SET last_follow_up_at = now()
+      WHERE contact_id = $1
+        AND (last_follow_up_at IS NULL OR last_follow_up_at <= now() - make_interval(secs => $2))
+      RETURNING contact_id`,
+    [contactId, SEPARACION_MINIMA_MS / 1000]
+  );
+  if (apartado.rowCount === 0) {
+    console.log(`[follow-up] otro seguimiento salió mientras se generaba este, no se manda | contact=${contactId} attempt=${attempt}`);
+    return;
+  }
+
+  try {
+    await sendMessage(contactId, normalizeWhatsAppFormat(text), channel);
+  } catch (err) {
+    // No salió: se devuelve el turno para que el reintento de pg-boss pueda mandarlo.
+    await db
+      .query(`UPDATE conversations SET last_follow_up_at = $2 WHERE contact_id = $1`, [contactId, last_follow_up_at ?? null])
+      .catch(() => {});
+    throw err;
+  }
 
   // 9. Persistir: append al historial + incrementar contador.
   //

@@ -28,6 +28,13 @@ const MARK_LOST_QUEUE = 'mark-lead-lost';
 const HOUR_MS = 3600 * 1000;
 
 /**
+ * Separación mínima entre dos seguimientos al mismo contacto. Se aplica al
+ * programar (scheduleFollowUps) y otra vez al enviar (followUpWorker, E52),
+ * porque el recorrido al cierre del horario del equipo los vuelve a juntar.
+ */
+export const SEPARACION_MINIMA_MS = 90 * 60 * 1000;
+
+/**
  * Offset UTC de una timezone IANA en formato "-05:00", calculado con Intl.
  * Funciona para cualquier zona sin dependencias externas.
  */
@@ -153,7 +160,6 @@ export async function scheduleFollowUps(contactId: string, baseMs?: number): Pro
   // la cadencia larga caen los dos fuera de la ventana, y clampToWindow los
   // empuja a los dos al MISMO minuto. Al contacto le llegan dos mensajes
   // idénticos en la misma pantalla.
-  const SEPARACION_MINIMA_MS = 90 * 60 * 1000;
   let ultimoFireMs = 0;
 
   fu.cadence_hours.forEach((hours, i) => {
